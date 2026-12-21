@@ -99,15 +99,24 @@ if (-not $SkipHomeDrive) {
 # 4. Optional: Push & run macOS guest installer automatically over SSH
 if ($InstallGuest) {
     Write-Host '[*] Deploying unified macOS guest bridge over SSH...' -ForegroundColor Cyan
-    $guestFiles = @('install-guest.sh', 'uninstall-guest.sh', 'wacos_wsm_bridge.m')
-    & ssh.exe -F $sshConfigPath wsm-home 'mkdir -p /tmp/wacos-wsm-bridge'
+    $prebuiltTar = Join-Path $repoRoot 'macos\wacos-wsm-bridge-macos-v3.0.0.tar.gz'
+    & ssh.exe -F $sshConfigPath wsm-home 'rm -rf /tmp/wacos-wsm-bridge && mkdir -p /tmp/wacos-wsm-bridge'
     if ($LASTEXITCODE -ne 0) { throw 'Could not connect to WSM macOS guest over SSH. Ensure WSM macOS is running.' }
-    foreach ($f in $guestFiles) {
-        $local = Join-Path $repoRoot "macos\$f"
-        & scp.exe -F $sshConfigPath $local "wsm-home:/tmp/wacos-wsm-bridge/$f"
-        if ($LASTEXITCODE -ne 0) { throw "Failed to upload $f to macOS guest." }
+
+    if (Test-Path -LiteralPath $prebuiltTar) {
+        Write-Host '[*] Uploading pre-compiled WacOS WSM Bridge.app (no Xcode CLI tools required)...' -ForegroundColor Cyan
+        & scp.exe -F $sshConfigPath $prebuiltTar 'wsm-home:/tmp/wacos-wsm-bridge/bundle.tar.gz'
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to upload pre-compiled macOS bridge bundle.' }
+        & ssh.exe -F $sshConfigPath wsm-home 'tar -xzf /tmp/wacos-wsm-bridge/bundle.tar.gz -C /tmp/wacos-wsm-bridge && chmod +x /tmp/wacos-wsm-bridge/*.sh && /tmp/wacos-wsm-bridge/install-guest.sh && rm -rf /tmp/wacos-wsm-bridge'
+    } else {
+        $guestFiles = @('install-guest.sh', 'uninstall-guest.sh', 'wacos_wsm_bridge.m')
+        foreach ($f in $guestFiles) {
+            $local = Join-Path $repoRoot "macos\$f"
+            & scp.exe -F $sshConfigPath $local "wsm-home:/tmp/wacos-wsm-bridge/$f"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to upload $f to macOS guest." }
+        }
+        & ssh.exe -F $sshConfigPath wsm-home 'chmod +x /tmp/wacos-wsm-bridge/*.sh && /tmp/wacos-wsm-bridge/install-guest.sh && rm -rf /tmp/wacos-wsm-bridge'
     }
-    & ssh.exe -F $sshConfigPath wsm-home 'chmod +x /tmp/wacos-wsm-bridge/*.sh && /tmp/wacos-wsm-bridge/install-guest.sh && rm -rf /tmp/wacos-wsm-bridge'
     if ($LASTEXITCODE -ne 0) { throw 'macOS guest installation failed.' }
     Write-Host '[OK] Unified macOS guest bridge installed and running.' -ForegroundColor Green
 }

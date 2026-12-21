@@ -70,6 +70,7 @@ namespace WacOSWsmBridgeSetup
                     InstallDir = defaultDir,
                     InstallWsmBinaries = true,
                     ConfigureBridge = true,
+                    AutoInstallPrereqs = true,
                     MountHomeDrive = true,
                     DriveLetter = "W:",
                     SshPort = 52222,
@@ -142,6 +143,7 @@ namespace WacOSWsmBridgeSetup
         public string InstallDir;
         public bool InstallWsmBinaries;
         public bool ConfigureBridge;
+        public bool AutoInstallPrereqs;
         public bool MountHomeDrive;
         public string DriveLetter;
         public int SshPort;
@@ -161,6 +163,35 @@ namespace WacOSWsmBridgeSetup
     {
         private const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\WacOS-WSM-Bridge";
         private const string PayloadResourceName = "WacOSWsmBridge.payload.zip";
+
+        public static bool HasOpenSsh()
+        {
+            return File.Exists(@"C:\Windows\System32\OpenSSH\ssh.exe");
+        }
+
+        public static bool HasWinFsp()
+        {
+            return File.Exists(@"C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll") ||
+                   File.Exists(@"C:\Program Files\WinFsp\bin\winfsp-x64.dll");
+        }
+
+        public static bool HasSshfsWin()
+        {
+            return File.Exists(@"C:\Program Files\SSHFS-Win\bin\sshfs-win.exe") ||
+                   File.Exists(@"C:\Program Files (x86)\SSHFS-Win\bin\sshfs-win.exe");
+        }
+
+        public static List<string> GetMissingPrereqs(bool includeHomeDrive)
+        {
+            var missing = new List<string>();
+            if (!HasOpenSsh()) missing.Add("OpenSSH");
+            if (includeHomeDrive)
+            {
+                if (!HasWinFsp()) missing.Add("WinFsp");
+                if (!HasSshfsWin()) missing.Add("SSHFS-Win");
+            }
+            return missing;
+        }
 
         public static bool IsPortOpen(string host, int port, int timeoutMs)
         {
@@ -262,6 +293,34 @@ namespace WacOSWsmBridgeSetup
                     }
                 }
                 if (log != null) log("[OK] Extracted files to " + installDir);
+
+                if (opts.AutoInstallPrereqs)
+                {
+                    var missing = GetMissingPrereqs(opts.ConfigureBridge && opts.MountHomeDrive);
+                    if (missing.Count == 0)
+                    {
+                        if (log != null) log("[OK] All Windows prerequisites already installed.");
+                    }
+                    else
+                    {
+                        report(62, "Installing missing prerequisites (" + string.Join(", ", missing.ToArray()) + ")...");
+                        string prereqScript = Path.Combine(bridgeDir, "windows", "Install-Prerequisites.ps1");
+                        string prereqArgs = "-NoProfile -ExecutionPolicy Bypass -File \"" + prereqScript + "\"";
+                        if (!(opts.ConfigureBridge && opts.MountHomeDrive))
+                            prereqArgs += " -IncludeHomeDriveDeps:$false";
+                        int pCode = RunPowerShellElevated(prereqArgs, log);
+                        if (pCode != 0)
+                        {
+                            string warn = "Prerequisite installer exited with code " + pCode + " (UAC cancelled or offline). You can install WinFsp/SSHFS-Win later.";
+                            result.Warnings.Add(warn);
+                            if (log != null) log("[WARN] " + warn);
+                        }
+                        else
+                        {
+                            if (log != null) log("[OK] Prerequisites installed.");
+                        }
+                    }
+                }
 
                 if (opts.ConfigureBridge)
                 {
@@ -393,6 +452,33 @@ namespace WacOSWsmBridgeSetup
                     if (attempt >= 4) throw;
                     Thread.Sleep(350);
                 }
+            }
+        }
+
+        private static int RunPowerShellElevated(string arguments, Action<string> log)
+        {
+            string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            var psi = new ProcessStartInfo
+            {
+                FileName = psExe,
+                Arguments = arguments,
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Normal
+            };
+            try
+            {
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null) return 1;
+                    proc.WaitForExit();
+                    return proc.ExitCode;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("[WARN] Could not launch elevated prerequisite installer: " + ex.Message);
+                return 1;
             }
         }
 
@@ -537,6 +623,8 @@ namespace WacOSWsmBridgeSetup
         // Options controls
         private readonly TextBox _txtDir;
         private readonly CheckBox _chkBinaries;
+        private readonly CheckBox _chkPrereqs;
+        private readonly Label _lblPrereqStatus;
         private readonly CheckBox _chkBridge;
         private readonly CheckBox _chkHomeDrive;
         private readonly TextBox _txtDrive;
@@ -566,7 +654,7 @@ namespace WacOSWsmBridgeSetup
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(580, 440);
+            ClientSize = new Size(580, 482);
             Font = new Font("Segoe UI", 9.5f);
             BackColor = Color.White;
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
@@ -656,27 +744,29 @@ namespace WacOSWsmBridgeSetup
                 }
             };
 
-            _chkBinaries = new CheckBox { Text = "Install / update WSM v3.0 binaries and UI (backs up existing bin\\)", Checked = true, AutoSize = true, Location = new Point(0, 62) };
-            _chkBridge = new CheckBox { Text = "Configure WacOS <-> WSM bridge scripts & automatic logon tasks", Checked = true, AutoSize = true, Location = new Point(0, 88) };
-            _chkHomeDrive = new CheckBox { Text = "Mount macOS $HOME drive (requires WinFsp + SSHFS-Win)", Checked = true, AutoSize = true, Location = new Point(20, 114) };
+            _chkBinaries = new CheckBox { Text = "Install / update WSM v3.0 binaries and UI (backs up existing bin\\)", Checked = true, AutoSize = true, Location = new Point(0, 58) };
+            _chkPrereqs = new CheckBox { Text = "Auto-install missing prerequisites (OpenSSH, WinFsp, SSHFS-Win)", Checked = true, AutoSize = true, Location = new Point(0, 82) };
+            _lblPrereqStatus = new Label { Text = "", Font = new Font("Segoe UI", 8.5f), AutoSize = true, Location = new Point(20, 104) };
+            _chkBridge = new CheckBox { Text = "Configure WacOS <-> WSM bridge scripts & automatic logon tasks", Checked = true, AutoSize = true, Location = new Point(0, 126) };
+            _chkHomeDrive = new CheckBox { Text = "Mount macOS $HOME drive (W:\\ via WinFsp + SSHFS-Win)", Checked = true, AutoSize = true, Location = new Point(20, 150) };
 
-            var lblDrive = new Label { Text = "Drive:", AutoSize = true, Location = new Point(22, 144) };
-            _txtDrive = new TextBox { Text = "W:", Location = new Point(66, 140), Size = new Size(44, 24) };
-            var lblPort = new Label { Text = "SSH Port:", AutoSize = true, Location = new Point(126, 144) };
-            _txtPort = new TextBox { Text = "52222", Location = new Point(190, 140), Size = new Size(64, 24) };
-            var lblUser = new Label { Text = "Guest User:", AutoSize = true, Location = new Point(270, 144) };
-            _txtGuestUser = new TextBox { Text = "wsm", Location = new Point(348, 140), Size = new Size(92, 24) };
+            var lblDrive = new Label { Text = "Drive:", AutoSize = true, Location = new Point(22, 178) };
+            _txtDrive = new TextBox { Text = "W:", Location = new Point(66, 174), Size = new Size(44, 24) };
+            var lblPort = new Label { Text = "SSH Port:", AutoSize = true, Location = new Point(126, 178) };
+            _txtPort = new TextBox { Text = "52222", Location = new Point(190, 174), Size = new Size(64, 24) };
+            var lblUser = new Label { Text = "Guest User:", AutoSize = true, Location = new Point(270, 178) };
+            _txtGuestUser = new TextBox { Text = "wsm", Location = new Point(348, 174), Size = new Size(92, 24) };
 
-            _chkDeployGuest = new CheckBox { Text = "Also deploy macOS guest bridges over SSH now", Checked = false, AutoSize = true, Location = new Point(20, 174) };
-            _lblGuestStatus = new Label { Text = "Checking macOS guest SSH...", ForeColor = Color.DimGray, Font = new Font("Segoe UI", 8.5f), AutoSize = true, Location = new Point(38, 198) };
-            _chkShortcuts = new CheckBox { Text = "Create Start Menu shortcuts & register Windows Uninstaller", Checked = true, AutoSize = true, Location = new Point(0, 228) };
+            _chkDeployGuest = new CheckBox { Text = "Also deploy unified WacOS WSM Bridge.app to macOS guest over SSH", Checked = false, AutoSize = true, Location = new Point(20, 206) };
+            _lblGuestStatus = new Label { Text = "Checking macOS guest SSH...", ForeColor = Color.DimGray, Font = new Font("Segoe UI", 8.5f), AutoSize = true, Location = new Point(38, 228) };
+            _chkShortcuts = new CheckBox { Text = "Create Start Menu shortcuts & register Windows Uninstaller", Checked = true, AutoSize = true, Location = new Point(0, 254) };
 
-            _chkBridge.CheckedChanged += (s, e) => UpdateBridgeOptionsEnabled();
-            _chkHomeDrive.CheckedChanged += (s, e) => _txtDrive.Enabled = _chkBridge.Checked && _chkHomeDrive.Checked;
+            _chkBridge.CheckedChanged += (s, e) => { UpdateBridgeOptionsEnabled(); RefreshPrereqStatus(); };
+            _chkHomeDrive.CheckedChanged += (s, e) => { _txtDrive.Enabled = _chkBridge.Checked && _chkHomeDrive.Checked; RefreshPrereqStatus(); };
 
             _pOptions.Controls.AddRange(new Control[]
             {
-                lblDir, _txtDir, btnBrowse, _chkBinaries, _chkBridge, _chkHomeDrive,
+                lblDir, _txtDir, btnBrowse, _chkBinaries, _chkPrereqs, _lblPrereqStatus, _chkBridge, _chkHomeDrive,
                 lblDrive, _txtDrive, lblPort, _txtPort, lblUser, _txtGuestUser,
                 _chkDeployGuest, _lblGuestStatus, _chkShortcuts
             });
@@ -716,7 +806,23 @@ namespace WacOSWsmBridgeSetup
             };
 
             ShowPage(0);
+            RefreshPrereqStatus();
             ProbeGuestSshAsync();
+        }
+
+        private void RefreshPrereqStatus()
+        {
+            var missing = InstallerEngine.GetMissingPrereqs(_chkBridge.Checked && _chkHomeDrive.Checked);
+            if (missing.Count == 0)
+            {
+                _lblPrereqStatus.Text = "Detected: OpenSSH, WinFsp, and SSHFS-Win are already installed.";
+                _lblPrereqStatus.ForeColor = Color.FromArgb(22, 122, 54);
+            }
+            else
+            {
+                _lblPrereqStatus.Text = "Missing: " + string.Join(", ", missing.ToArray()) + " (will auto-install via winget / MSI).";
+                _lblPrereqStatus.ForeColor = Color.FromArgb(166, 98, 0);
+            }
         }
 
         private void ProbeGuestSshAsync()
@@ -825,6 +931,7 @@ namespace WacOSWsmBridgeSetup
                     InstallDir = _txtDir.Text.Trim(),
                     InstallWsmBinaries = _chkBinaries.Checked,
                     ConfigureBridge = _chkBridge.Checked,
+                    AutoInstallPrereqs = _chkPrereqs.Checked,
                     MountHomeDrive = _chkHomeDrive.Checked,
                     DriveLetter = _txtDrive.Text.Trim(),
                     SshPort = port,

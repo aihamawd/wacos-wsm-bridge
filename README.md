@@ -25,9 +25,10 @@ Download the latest release from **[Releases](https://github.com/aihamawd/wacos-
 ### 1. Windows Host — Setup Wizard (No Manual File Moving)
 1. Download and run **`WacOS-WSM-Bridge-Setup-v3.0.0.exe`**.
 2. Follow the wizard to automatically:
+   - Detect and **auto-install missing Windows prerequisites** (**OpenSSH Client**, **WinFsp**, **SSHFS-Win**) via `winget` with automatic GitHub MSI fallback (zero UAC prompt if already installed).
    - Stop any running WSM processes, back up existing `bin\`, and install **WSM v3.0** binaries & UI into `%LOCALAPPDATA%\Programs\WSM`.
    - Install and configure the Windows bridge scripts, pinned SSH config, and silent user-logon Scheduled Tasks.
-   - Optionally deploy **`WacOS WSM Bridge.app`** into your running macOS guest over SSH in one click.
+   - Optionally deploy the **pre-compiled `WacOS WSM Bridge.app`** into your running macOS guest over SSH in one click (**no Xcode Command Line Tools required**).
    - Create Start Menu shortcuts (**WSM Manager**, **Health Check**, **Uninstall**) and register a clean **Windows Uninstaller** in Settings > Installed Apps.
 
 *(Silent CLI install is also supported: `WacOS-WSM-Bridge-Setup-v3.0.0.exe /S` or `/S /DIR="C:\Path\To\WSM"`.)*

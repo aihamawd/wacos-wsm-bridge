@@ -27,6 +27,10 @@ foreach ($sub in 'bin','ui') {
 }
 Copy-Item (Join-Path $repoRoot 'windows') (Join-Path $stageDir 'windows') -Recurse -Force
 Copy-Item (Join-Path $repoRoot 'macos')   (Join-Path $stageDir 'macos')   -Recurse -Force
+$prebuiltMac = Join-Path $distDir "wacos-wsm-bridge-macos-v$Version.tar.gz"
+if (Test-Path -LiteralPath $prebuiltMac) {
+    Copy-Item $prebuiltMac (Join-Path $stageDir "macos\wacos-wsm-bridge-macos-v$Version.tar.gz") -Force
+}
 Copy-Item (Join-Path $repoRoot 'README.md') (Join-Path $stageDir 'README.md') -Force
 Copy-Item (Join-Path $repoRoot 'LICENSE')   (Join-Path $stageDir 'LICENSE')   -Force
 
