@@ -11,70 +11,54 @@ It lets macOS apps running inside WSM feel native inside WacOS—with unified gl
 | Integration | Side | Description |
 |---|---|---|
 | **Global Menu Bar Docking** | WSM + WacOS | Docks the focused macOS app's menu bar directly into WacOS's global menu bar (`ShellBarra`) with transparent background keying. |
-| **Dock Menu & Action Bridge** | macOS + Windows | `WSM Dock Bridge.app` (`wacos_dock_bridge.m`) bridges native macOS app menus and Dock actions into the WacOS Dock. |
-| **Notification Forwarding** | macOS → Windows | `WSM Notification Bridge.app` streams macOS `usernoted` notifications to Windows toasts and wakes WacOS Notification Center (`ShellNotificacoes`). |
+| **Unified macOS Bridge App** | macOS Guest | Single **`WacOS WSM Bridge.app`** combining Dock menu & window placement bridging with native `libsqlite3` macOS → WacOS notification forwarding. Automatically prompts for **Accessibility** and **Full Disk Access** on launch. |
 | **Dark / Light Appearance Sync** | Windows → macOS | Automatically mirrors Windows/WacOS Dark & Light mode inside the macOS guest via SkyLight (`wsm-guest-appearance.rb`). |
 | **macOS Home Drive (`W:\`)** | Windows | Mounts the macOS guest's `$HOME` directory onto `W:\` via SSHFS-Win with automatic reconnect so WacOS Finder and Windows apps share files natively. |
 | **Windhawk Theme Corners *(Optional)*** | Windows | Syncs Windhawk's `custom-corner-radius` mod (`Tahoe 26`, `Golden Gate 16`, `Sequoia 12`, `Leopard 4`) with your active WacOS theme. |
 
 ---
 
-## Prerequisites
+## Easy Install (Pre-Compiled Releases)
 
-### Windows Host
-- **Windows 11** with **WacOS** installed and running (`WacOSShell.exe`).
-- **WSM (Windows Subsystem for macOS)** installed with a working macOS runtime (`%LOCALAPPDATA%\Programs\WSM`).
-- Built-in Windows OpenSSH client (`ssh.exe`, `scp.exe`, `ssh-keyscan.exe`).
-- *(Optional, for `W:\` macOS Home Drive)* **[WinFsp](https://winfsp.dev/)** + **[SSHFS-Win](https://github.com/winfsp/sshfs-win/releases)**.
-- *(Optional, for Windows app corner sync)* **[Windhawk](https://windhawk.net/)** with the `custom-corner-radius` mod installed.
+Download the latest release from **[Releases](https://github.com/aihamawd/wacos-wsm-bridge/releases/latest)**:
 
-### macOS Guest (inside WSM)
-- **Xcode Command Line Tools** (`xcode-select --install`) so `clang` can compile `WSM Dock Bridge.app`.
-- **Full Disk Access** granted to `~/Applications/WSM Notification Bridge.app` (for reading `usernoted` notifications).
+### 1. Windows Host — Setup Wizard (No Manual File Moving)
+1. Download and run **`WacOS-WSM-Bridge-Setup-v3.0.0.exe`**.
+2. Follow the wizard to automatically:
+   - Stop any running WSM processes, back up existing `bin\`, and install **WSM v3.0** binaries & UI into `%LOCALAPPDATA%\Programs\WSM`.
+   - Install and configure the Windows bridge scripts, pinned SSH config, and silent user-logon Scheduled Tasks.
+   - Optionally deploy **`WacOS WSM Bridge.app`** into your running macOS guest over SSH in one click.
+   - Create Start Menu shortcuts (**WSM Manager**, **Health Check**, **Uninstall**) and register a clean **Windows Uninstaller** in Settings > Installed Apps.
+
+*(Silent CLI install is also supported: `WacOS-WSM-Bridge-Setup-v3.0.0.exe /S` or `/S /DIR="C:\Path\To\WSM"`.)*
+
+### 2. macOS Guest — Single Unified App
+1. Download and extract **`wacos-wsm-bridge-macos-v3.0.0.tar.gz`** inside your macOS guest:
+   ```zsh
+   tar -xzf wacos-wsm-bridge-macos-v3.0.0.tar.gz
+   ./install-guest.sh
+   ```
+   *(Or double-click `WacOS WSM Bridge.app` directly.)*
+2. When **`WacOS WSM Bridge.app`** runs, it automatically checks and prompts for all required permissions:
+   - **Accessibility** (Dock menus & window placement)
+   - **Full Disk Access** (macOS notification forwarding)
+   
+   Click **Open System Settings** in the prompt and toggle **WacOS WSM Bridge** ON. Once enabled, it activates silently in the background.
 
 ---
 
-## Quick Start (One-Command Setup for Both Sides)
+## Building / Installing From Source
 
-1. Start **WSM** and make sure your macOS guest is running.
-2. Open **PowerShell** in this repository folder and run:
-
+### Windows Host (PowerShell)
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\windows\Install-WacOS-WSM-Bridge.ps1 -InstallGuest
 ```
-
-This single command automatically:
-- Installs the Windows host notification & appearance bridge (`receive-wsm-notifications.ps1`, `wsm-guest-appearance.rb`).
-- Generates a pinned SSH config (`ssh_config` + `wsm-known-hosts`) targeting your local WSM VM (`127.0.0.1:52222`).
-- Registers silent user-logon Scheduled Tasks (`WacOS-WSM-NotificationBridge` and, if SSHFS-Win is installed, `WacOS-WSM-HomeDrive`).
-- Uploads and runs `macos/install-guest.sh` inside your macOS guest over SSH to compile and start both macOS LaunchAgents.
-
-3. **Grant Notification Permission (macOS guest, one-time):**
-   - Open **System Settings > Privacy & Security > Full Disk Access** inside macOS.
-   - Click **+** and add `~/Applications/WSM Notification Bridge.app`.
-
-4. **Verify Everything:**
+To build the standalone Windows Setup Wizard `.exe` from source:
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\Test-WacOS-WSM-Bridge.ps1
+powershell -ExecutionPolicy Bypass -File .\installer\Build-SetupWizard.ps1
 ```
 
----
-
-## Manual Setup
-
-### Windows Side Only
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\Install-WacOS-WSM-Bridge.ps1
-```
-Optional flags:
-- `-WsmRoot "C:\Path\To\WSM"` — custom WSM install folder (default: `%LOCALAPPDATA%\Programs\WSM`).
-- `-SshPort 52222` — custom WSM guest SSH port.
-- `-GuestUser wsm` — custom macOS guest username.
-- `-DriveLetter W:` — custom drive letter for macOS `$HOME`.
-- `-SkipHomeDrive` — skip SSHFS-Win home drive mount.
-
-### macOS Side Only (Inside macOS Guest Terminal)
-Copy the `macos/` folder into your macOS guest and run:
+### macOS Guest (Inside macOS Terminal, requires Xcode CLI Tools)
 ```zsh
 chmod +x ./macos/install-guest.sh
 ./macos/install-guest.sh
@@ -84,37 +68,23 @@ chmod +x ./macos/install-guest.sh
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\windows\Enable-WindhawkThemeSync.ps1
 ```
-Grants your user account scoped `SetValue` access on only `HKLM\SOFTWARE\Windhawk\Engine\Mods\custom-corner-radius` so WacOS theme changes update Windows app corners automatically.
 
 ---
 
-## Uninstall
+## Verification & Uninstall
 
-### Windows Host
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\Uninstall-WacOS-WSM-Bridge.ps1
-```
-### macOS Guest
-```zsh
-./macos/uninstall-guest.sh
-```
-Neither uninstaller deletes your WSM macOS VM, apps, or WacOS installation.
+- **Health Check:** Run **Start Menu → WacOS-WSM Bridge → Health Check**, or:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\windows\Test-WacOS-WSM-Bridge.ps1
+  ```
+- **Uninstall Windows Bridge:** Uninstall **WacOS <-> WSM Compatibility Layer** from Windows **Settings → Apps → Installed apps** (or run `.\windows\Uninstall-WacOS-WSM-Bridge.ps1`).
+- **Uninstall macOS Bridge:** Run `./macos/uninstall-guest.sh` inside the macOS guest.
 
----
-
-## Troubleshooting
-
-- **`Test-WacOS-WSM-Bridge.ps1` reports `macOS guest SSH & LaunchAgents` failed:**
-  Make sure your WSM macOS guest is awake (open any Mac app or WSM Manager), then re-run `Install-WacOS-WSM-Bridge.ps1 -InstallGuest`.
-- **Notifications don't appear in WacOS Notification Center:**
-  Confirm `~/Applications/WSM Notification Bridge.app` is enabled in macOS **System Settings > Privacy & Security > Full Disk Access** and check `~/Library/Caches/WSM/notifications/snapshot.json` inside the guest (`"state": "ready"`).
-- **`W:\` drive not mounted:**
-  Install **WinFsp** and **SSHFS-Win**, then run `Start-ScheduledTask -TaskName 'WacOS-WSM-HomeDrive'`.
-- **Architecture & Protocol Details:**
-  See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Neither uninstaller deletes your WSM macOS VM, macOS apps, or WacOS installation.
 
 ---
 
-## License
+## Architecture & License
 
-MIT License — see [`LICENSE`](LICENSE).
+- See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for protocol and architecture details.
+- MIT License — see [`LICENSE`](LICENSE).

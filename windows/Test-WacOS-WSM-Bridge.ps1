@@ -26,8 +26,8 @@ try {
 $sshCfg = Join-Path $WsmRoot 'runtime\wacos-file-access\ssh_config'
 Check 'SSH config present' (Test-Path -LiteralPath $sshCfg)
 if (Test-Path -LiteralPath $sshCfg) {
-    $agents = & ssh.exe -F $sshCfg -o ConnectTimeout=4 wsm-home 'launchctl list | grep -E "local\.wsm\.(wacos-dock-bridge|notification-bridge)"' 2>$null
-    Check 'macOS guest SSH & LaunchAgents' ($LASTEXITCODE -eq 0 -and ($agents -join "`n") -match 'wacos-dock-bridge') "($(($agents | Measure-Object).Count) agents loaded)"
+    $agents = & ssh.exe -F $sshCfg -o ConnectTimeout=4 wsm-home 'launchctl list | grep -E "local\.wsm\.(wacos-bridge|wacos-dock-bridge|notification-bridge)"' 2>$null
+    Check 'macOS guest SSH & LaunchAgent' ($LASTEXITCODE -eq 0 -and ($agents -join "`n") -match 'wacos-(dock-)?bridge') "($(($agents | Measure-Object).Count) agent(s) loaded)"
 }
 
 Check 'Notification bridge script' (Test-Path -LiteralPath (Join-Path $WsmRoot 'runtime\notification-bridge\receive-wsm-notifications.ps1'))

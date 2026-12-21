@@ -7,3 +7,5 @@ receiver-health.json
 ssh_config
 .DS_Store
 Thumbs.db
+
+dist/

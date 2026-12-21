@@ -98,8 +98,8 @@ if (-not $SkipHomeDrive) {
 
 # 4. Optional: Push & run macOS guest installer automatically over SSH
 if ($InstallGuest) {
-    Write-Host '[*] Deploying macOS guest bridge over SSH...' -ForegroundColor Cyan
-    $guestFiles = @('install-guest.sh', 'uninstall-guest.sh', 'wacos_dock_bridge.m', 'notification_bridge.js')
+    Write-Host '[*] Deploying unified macOS guest bridge over SSH...' -ForegroundColor Cyan
+    $guestFiles = @('install-guest.sh', 'uninstall-guest.sh', 'wacos_wsm_bridge.m')
     & ssh.exe -F $sshConfigPath wsm-home 'mkdir -p /tmp/wacos-wsm-bridge'
     if ($LASTEXITCODE -ne 0) { throw 'Could not connect to WSM macOS guest over SSH. Ensure WSM macOS is running.' }
     foreach ($f in $guestFiles) {
@@ -109,7 +109,7 @@ if ($InstallGuest) {
     }
     & ssh.exe -F $sshConfigPath wsm-home 'chmod +x /tmp/wacos-wsm-bridge/*.sh && /tmp/wacos-wsm-bridge/install-guest.sh && rm -rf /tmp/wacos-wsm-bridge'
     if ($LASTEXITCODE -ne 0) { throw 'macOS guest installation failed.' }
-    Write-Host '[OK] macOS guest bridge installed and running.' -ForegroundColor Green
+    Write-Host '[OK] Unified macOS guest bridge installed and running.' -ForegroundColor Green
 }
 
 Write-Host ''

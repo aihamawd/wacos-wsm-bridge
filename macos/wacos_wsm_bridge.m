@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include <errno.h>
 #include <math.h>
+#include <sqlite3.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -9,8 +10,13 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-static NSString *const kDirectory = @"Library/Caches/WSM/DockBridge";
-static NSString *const kIdentifier = @"local.wsm.window-dock-bridge";
+static NSString *const kDockDirectory = @"Library/Caches/WSM/DockBridge";
+static NSString *const kNotifDirectory = @"Library/Caches/WSM/notifications";
+static NSString *const kBundleIdentifier = @"local.wsm.wacos-bridge";
+
+// ============================================================================
+// 1. Accessibility Helpers & Dock / Window Placement Bridge
+// ============================================================================
 
 static id Attribute(AXUIElementRef element, CFStringRef key) {
     CFTypeRef value = NULL;
@@ -163,8 +169,6 @@ static NSString *PlaceWindow(NSArray<NSString *> *parts) {
     if (!movable || !resizable) return @"ERR\tfixed-window\n";
 
     if (!NearGeometry(requested, current.origin, current.size)) {
-        // Moving first provides room for the app to grow. Reapply the final
-        // origin after AppKit has constrained the size to its own limits.
         BOOL moved = SetWindowGeometry(window, kAXPositionAttribute, kAXValueCGPointType, &requested.origin);
         BOOL resized = SetWindowGeometry(window, kAXSizeAttribute, kAXValueCGSizeType, &requested.size);
         BOOL aligned = SetWindowGeometry(window, kAXPositionAttribute, kAXValueCGPointType, &requested.origin);
@@ -194,7 +198,6 @@ static NSString *PlaceWindow(NSArray<NSString *> *parts) {
         if (HasAction(menu, kAXCancelAction)) {
             AXUIElementPerformAction(menu, kAXCancelAction);
         } else {
-            // Dock implementations that omit AXCancel still handle Escape in the Dock itself.
             pid_t pid = 0;
             if (AXUIElementGetPid(menu, &pid) == kAXErrorSuccess && pid > 0) {
                 for (int down = 1; down >= 0; --down) {
@@ -229,20 +232,20 @@ static NSString *PlaceWindow(NSArray<NSString *> *parts) {
         }
         if (![role isEqualToString:@"AXMenuItem"]) continue;
         NSString *title = Title(item);
-        NSArray *children = Children(item);
+        NSArray *sub = Children(item);
         BOOL enabled = [Attribute(item, kAXEnabledAttribute) boolValue];
         NSUInteger idNumber = ++self.nextRow;
         if (!title.length && !enabled) {
-            [rows appendFormat:@"%lu\t%lu\t4\t\n", idNumber, parent];
+            [rows appendFormat:@"%lu\t%lu\t4\t\n", (unsigned long)idNumber, (unsigned long)parent];
             continue;
         }
         if (!title.length) continue;
         NSUInteger flags = enabled ? 0 : 1;
         if (String(Attribute(item, kAXMenuItemMarkCharAttribute)).length) flags |= 2;
         if (title.length > 240) title = [title substringWithRange:[title rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 240)]];
-        [rows appendFormat:@"%lu\t%lu\t%lu\t%@\n", idNumber, parent, flags, title];
-        if (children.count) {
-            [self append:children parent:idNumber depth:depth + 1 rows:rows];
+        [rows appendFormat:@"%lu\t%lu\t%lu\t%@\n", (unsigned long)idNumber, (unsigned long)parent, (unsigned long)flags, title];
+        if (sub.count) {
+            [self append:sub parent:idNumber depth:depth + 1 rows:rows];
         } else if (enabled && HasAction(item, kAXPressAction)) {
             self.actions[@(idNumber)] = object;
         }
@@ -320,7 +323,7 @@ static NSString *PlaceWindow(NSArray<NSString *> *parts) {
 
 @end
 
-static void Serve(int listener) {
+static void ServeDockSocket(int listener) {
     DockBridge *bridge = [DockBridge new];
     for (;;) @autoreleasepool {
         fd_set descriptors;
@@ -366,31 +369,224 @@ static void Serve(int listener) {
     }
 }
 
+// ============================================================================
+// 2. Notification Snapshot Bridge (native libsqlite3 -> snapshot.json)
+// ============================================================================
+
+static NSString *NotificationDatabasePath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:
+        @"Library/Group Containers/group.com.apple.usernoted/db2/db"];
+}
+
+static BOOL HasFullDiskAccessForNotifications(void) {
+    NSString *dbPath = NotificationDatabasePath();
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(dbPath.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL);
+    if (rc == SQLITE_OK && db) {
+        sqlite3_stmt *stmt = NULL;
+        int prc = sqlite3_prepare_v2(db, "SELECT count(*) FROM record LIMIT 1", -1, &stmt, NULL);
+        if (stmt) sqlite3_finalize(stmt);
+        sqlite3_close(db);
+        return prc == SQLITE_OK;
+    }
+    if (db) sqlite3_close(db);
+    return NO;
+}
+
+static NSString *PlainSlice(id value) {
+    if (![value isKindOfClass:NSString.class]) return @"";
+    NSString *s = (NSString *)value;
+    return s.length > 600 ? [s substringToIndex:600] : s;
+}
+
+static void UpdateNotificationSnapshot(void) {
+    @autoreleasepool {
+        NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:kNotifDirectory];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        [fm createDirectoryAtPath:folder
+      withIntermediateDirectories:YES
+                       attributes:@{NSFilePosixPermissions: @(0700)}
+                            error:nil];
+
+        NSMutableArray *items = [NSMutableArray array];
+        NSString *state = @"unavailable";
+
+        sqlite3 *db = NULL;
+        NSString *dbPath = NotificationDatabasePath();
+        if (sqlite3_open_v2(dbPath.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK && db) {
+            sqlite3_busy_timeout(db, 300);
+            double since = floor([[NSDate date] timeIntervalSince1970]) - 978307200.0 - 86400.0;
+            const char *sql =
+                "SELECT hex(record.uuid), app.identifier, record.delivered_date, record.data "
+                "FROM record JOIN app ON app.app_id = record.app_id "
+                "WHERE record.delivered_date >= ? AND length(record.data) <= 65536 "
+                "ORDER BY record.rec_id DESC LIMIT 32";
+            sqlite3_stmt *stmt = NULL;
+            if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK && stmt) {
+                sqlite3_bind_double(stmt, 1, since);
+                state = @"ready";
+                while (sqlite3_step(stmt) == SQLITE_ROW) {
+                    const unsigned char *uuidText = sqlite3_column_text(stmt, 0);
+                    const unsigned char *bundleText = sqlite3_column_text(stmt, 1);
+                    double delivered = sqlite3_column_double(stmt, 2);
+                    const void *blob = sqlite3_column_blob(stmt, 3);
+                    int blobLen = sqlite3_column_bytes(stmt, 3);
+                    if (!uuidText || !bundleText || !blob || blobLen <= 0 || !isfinite(delivered)) continue;
+
+                    NSString *uuid = [NSString stringWithUTF8String:(const char *)uuidText];
+                    NSString *bundle = [NSString stringWithUTF8String:(const char *)bundleText];
+                    NSData *data = [NSData dataWithBytes:blob length:(NSUInteger)blobLen];
+                    id plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+                    if (![plist isKindOfClass:NSDictionary.class]) continue;
+                    NSDictionary *req = [plist[@"req"] isKindOfClass:NSDictionary.class] ? plist[@"req"] : @{};
+                    NSString *title = PlainSlice(req[@"titl"]);
+                    NSString *subt = PlainSlice(req[@"subt"]);
+                    NSString *bodyRaw = PlainSlice(req[@"body"]);
+                    NSMutableArray *bodyParts = [NSMutableArray array];
+                    if (subt.length) [bodyParts addObject:subt];
+                    if (bodyRaw.length) [bodyParts addObject:bodyRaw];
+                    NSString *body = [bodyParts componentsJoinedByString:@"\n"];
+                    if (body.length > 600) body = [body substringToIndex:600];
+                    if (!title.length && !body.length) continue;
+
+                    NSString *appName = bundle;
+                    NSURL *appURL = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bundle];
+                    if (appURL) {
+                        NSString *displayName = [fm displayNameAtPath:appURL.path];
+                        if (displayName.length) {
+                            appName = [displayName hasSuffix:@".app"]
+                                ? [displayName substringToIndex:displayName.length - 4]
+                                : displayName;
+                        }
+                    }
+
+                    long long deliveredMs = (long long)llround((delivered + 978307200.0) * 1000.0);
+                    [items addObject:@{
+                        @"id": uuid,
+                        @"bundle": bundle,
+                        @"app": appName,
+                        @"title": title,
+                        @"body": body,
+                        @"delivered": @(deliveredMs)
+                    }];
+                }
+                sqlite3_finalize(stmt);
+            }
+            sqlite3_close(db);
+        }
+
+        long long updatedMs = (long long)llround([[NSDate date] timeIntervalSince1970] * 1000.0);
+        NSDictionary *snapshot = @{
+            @"state": state,
+            @"items": items,
+            @"updated": @(updatedMs)
+        };
+        NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+        if (json) {
+            NSString *path = [folder stringByAppendingPathComponent:@"snapshot.json"];
+            if ([json writeToFile:path atomically:YES]) {
+                [fm setAttributes:@{NSFilePosixPermissions: @(0600)} ofItemAtPath:path error:nil];
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 3. Automatic Permission Prompting (Accessibility + Full Disk Access)
+// ============================================================================
+
+static void PromptForMissingPermissions(BOOL forceAlert) {
+    BOOL hasAX = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
+        (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES
+    });
+    BOOL hasFDA = HasFullDiskAccessForNotifications();
+
+    if (hasAX && hasFDA) return;
+    if (!forceAlert && hasAX && !hasFDA) {
+        // Still prompt once on launch so the user grants Full Disk Access for notifications too.
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSApp activateIgnoringOtherApps:YES];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleInformational;
+        alert.messageText = @"WacOS WSM Bridge Needs Permissions";
+
+        NSMutableString *info = [NSMutableString stringWithString:
+            @"To bridge macOS Dock menus, window placement, and notifications into WacOS, enable WacOS WSM Bridge in System Settings:\n\n"];
+        [info appendFormat:@"• Accessibility: %@\n", hasAX ? @"Granted ✓" : @"Required (Dock menus & window placement)"];
+        [info appendFormat:@"• Full Disk Access: %@\n", hasFDA ? @"Granted ✓" : @"Required (Notification forwarding)"];
+        [info appendString:@"\nOnce enabled, WacOS WSM Bridge will automatically activate in the background."];
+        alert.informativeText = info;
+
+        if (!hasAX && !hasFDA) {
+            [alert addButtonWithTitle:@"Open Accessibility & Full Disk Access"];
+            [alert addButtonWithTitle:@"Later"];
+        } else if (!hasAX) {
+            [alert addButtonWithTitle:@"Open Accessibility Settings"];
+            [alert addButtonWithTitle:@"Later"];
+        } else {
+            [alert addButtonWithTitle:@"Open Full Disk Access Settings"];
+            [alert addButtonWithTitle:@"Later"];
+        }
+
+        NSModalResponse resp = [alert runModal];
+        if (resp == NSAlertFirstButtonReturn) {
+            if (!hasAX) {
+                [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+                    @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+            }
+            if (!hasFDA) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((!hasAX ? 0.6 : 0.0) * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+                        @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]];
+                });
+            }
+        }
+    });
+}
+
+// ============================================================================
+// 4. Main Entry Point
+// ============================================================================
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+
         if (argc == 2 && strcmp(argv[1], "--status") == 0) {
-            puts(AXIsProcessTrusted() ? "OK\tready" : "ERR\taccessibility");
+            BOOL ax = AXIsProcessTrusted();
+            BOOL fda = HasFullDiskAccessForNotifications();
+            printf("%s\taccessibility=%d\tnotifications=%d\n", (ax && fda) ? "OK" : "PARTIAL", ax ? 1 : 0, fda ? 1 : 0);
             return 0;
         }
         if (argc == 2 && strcmp(argv[1], "--request-access") == 0) {
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
-                (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES
-            });
-            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3]];
+            PromptForMissingPermissions(YES);
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:5]];
             return 0;
         }
-        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:kIdentifier]) return 1;
-        NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:kDirectory];
-        NSString *path = [directory stringByAppendingPathComponent:@"control.sock"];
+
+        // Ensure DockBridge directory exists with 0700 permissions
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *dockDir = [NSHomeDirectory() stringByAppendingPathComponent:kDockDirectory];
+        [fm createDirectoryAtPath:dockDir
+      withIntermediateDirectories:YES
+                       attributes:@{NSFilePosixPermissions: @(0700)}
+                            error:nil];
+        chmod(dockDir.fileSystemRepresentation, 0700);
+
+        NSString *sockPath = [dockDir stringByAppendingPathComponent:@"control.sock"];
         struct stat state;
-        if (lstat(directory.fileSystemRepresentation, &state) != 0 || !S_ISDIR(state.st_mode) ||
+        if (lstat(dockDir.fileSystemRepresentation, &state) != 0 || !S_ISDIR(state.st_mode) ||
             state.st_uid != getuid() || (state.st_mode & 0077) != 0) return 2;
+
         struct sockaddr_un address = {0};
         address.sun_family = AF_UNIX;
-        if (strlcpy(address.sun_path, path.fileSystemRepresentation, sizeof(address.sun_path)) >= sizeof(address.sun_path)) return 3;
+        if (strlcpy(address.sun_path, sockPath.fileSystemRepresentation, sizeof(address.sun_path)) >= sizeof(address.sun_path)) return 3;
         address.sun_len = SUN_LEN(&address);
+
         int listener = socket(AF_UNIX, SOCK_STREAM, 0);
         if (listener < 0) return 4;
         if (lstat(address.sun_path, &state) == 0) {
@@ -400,11 +596,38 @@ int main(int argc, const char **argv) {
             int connected = connect(probe, (struct sockaddr *)&address, address.sun_len);
             int error = errno;
             close(probe);
-            if (connected == 0 || error != ECONNREFUSED || unlink(address.sun_path) != 0) return 7;
+            if (connected == 0) {
+                // Already running — if user launched the app manually, prompt for any missing permissions and exit.
+                PromptForMissingPermissions(YES);
+                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2]];
+                close(listener);
+                return 0;
+            }
+            if (error != ECONNREFUSED || unlink(address.sun_path) != 0) return 7;
         }
+
         umask(077);
         if (bind(listener, (struct sockaddr *)&address, address.sun_len) != 0 || listen(listener, 6) != 0) return 8;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ Serve(listener); });
+
+        // 1. Start Dock / Window Placement socket server
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            ServeDockSocket(listener);
+        });
+
+        // 2. Start Notification Snapshot periodic publisher (every 3s)
+        dispatch_queue_t notifQueue = dispatch_queue_create("local.wsm.wacos-bridge.notifications", DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, notifQueue);
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), 3 * NSEC_PER_SEC, 500 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{
+            UpdateNotificationSnapshot();
+        });
+        dispatch_resume(timer);
+
+        // 3. Prompt for Accessibility + Full Disk Access if missing
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            PromptForMissingPermissions(NO);
+        });
+
         [app run];
     }
     return 0;
