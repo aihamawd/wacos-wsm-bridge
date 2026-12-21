@@ -1,0 +1,9 @@
+*.log
+*.tmp
+*.bak
+wsm-known-hosts
+wsm-notification-receipts.json
+receiver-health.json
+ssh_config
+.DS_Store
+Thumbs.db

@@ -1,0 +1,5 @@
+*.sh text eol=lf
+*.rb text eol=lf
+*.m text eol=lf
+*.js text eol=lf
+*.ps1 text eol=crlf
