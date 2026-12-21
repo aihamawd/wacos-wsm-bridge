@@ -2,7 +2,7 @@
 
 A clean, standalone compatibility bridge connecting **[WacOS](https://gitlab.com/theosouza/wacos)** (macOS desktop shell for Windows 11) with **[WSM — Windows Subsystem for macOS](https://github.com/mxhm11cr/WSM)**.
 
-It lets macOS apps running inside WSM feel native inside WacOS—with unified global menu bar docking, Dock action & menu bridging, live macOS → WacOS notification forwarding, automatic Dark/Light appearance sync, seamless macOS `$HOME` drive mounting (`W:\`), and optional Windhawk theme-aware corner radius syncing.
+It lets macOS apps running inside WSM feel native inside WacOS with unified global menu bar docking, Dock action & menu bridging, live macOS → WacOS notification forwarding, automatic Dark/Light appearance sync, seamless macOS `$HOME` drive mounting (`W:\`), and optional Windhawk theme-aware corner radius syncing.
 
 > **Compatibility Note:** This compatibility layer has **only been tested on the C++ version of WacOS** (pre-Rust builds). Compatibility with newer Rust-based WacOS builds is untested.
 
